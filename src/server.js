@@ -5,6 +5,8 @@ const cors = require('cors');
 const morgan = require('morgan');
 const compression = require('compression');
 const queryTimer = require('./middleware/queryTimer');
+const swaggerUi = require('swagger-ui-express');
+const swaggerSpec = require('./config/swagger');
 
 const productRoutes = require('./routes/product.routes');
 const orderRoutes = require('./routes/order.routes');
@@ -28,6 +30,17 @@ app.get('/api/health', (req, res) => {
         uptime: process.uptime(),
         timestamp: new Date().toISOString(),
     });
+});
+
+// ── API Documentation ────────────────────────────────────
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
+    customCss: '.swagger-ui .topbar { display: none }',
+    customSiteTitle: 'Commerce Performance Engine — API Docs',
+}));
+
+// Serve raw OpenAPI spec
+app.get('/api-docs.json', (req, res) => {
+    res.json(swaggerSpec);
 });
 
 // ── Routes ───────────────────────────────────────────────
@@ -55,7 +68,8 @@ app.listen(PORT, () => {
     console.log(`\n🚀 Commerce Performance Engine`);
     console.log(`   Environment: ${process.env.NODE_ENV || 'development'}`);
     console.log(`   Port:        ${PORT}`);
-    console.log(`   Health:      http://localhost:${PORT}/api/health\n`);
+    console.log(`   Health:      http://localhost:${PORT}/api/health`);
+    console.log(`   API Docs:    http://localhost:${PORT}/api-docs\n`);
 });
 
 module.exports = app;
