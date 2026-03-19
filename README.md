@@ -1,126 +1,86 @@
 # Commerce Performance Engine
 
-> A PostgreSQL performance-focused backend case study demonstrating production-grade query optimization, index design, keyset pagination, and transactional checkout — all benchmarked with EXPLAIN ANALYZE on 100k+ row datasets.
+> A high-performance backend case study demonstrating real-world database optimization, scalable API design, and production-grade query engineering using PostgreSQL and Node.js.
 
 ---
 
-## Architecture
+## 🚀 Overview
+
+This project simulates a production-scale e-commerce backend system designed to handle **100K+ products and 200K+ orders** with a strong focus on **database performance, query efficiency, and scalability**.
+
+Instead of relying on ORMs, this system uses **raw SQL and intentional index design** to achieve predictable and optimized performance under load.
+
+---
+
+## ⚡ Key Highlights
+
+- Handles **100,000+ products** with efficient filtering and sorting  
+- Processes **200,000+ orders** with transactional integrity  
+- Implements **keyset pagination (O(1))** instead of OFFSET  
+- Achieves **sub-millisecond full-text search** with GIN indexing  
+- Uses **EXPLAIN ANALYZE** to validate every critical query  
+- Designed with **production-level constraints in mind**
+
+---
+
+## 🧠 What This Project Demonstrates
+
+- Advanced SQL query optimization  
+- Real-world index design strategies  
+- Scalable API patterns for large datasets  
+- Transaction-safe checkout systems  
+- Performance-first backend architecture  
+
+This is not a CRUD demo — it is a **performance engineering case study**.
+
+---
+
+## 🏗 Architecture
 
 ```
 commerce-performance-engine/
 ├── src/
-│   ├── server.js                  # Express entry point
+│   ├── server.js
 │   ├── config/
-│   │   └── database.js            # pg.Pool + query helpers
+│   │   └── database.js
 │   ├── controllers/
-│   │   ├── product.controller.js  # Keyset pagination, full-text search
-│   │   ├── order.controller.js    # Transactional checkout, order history
-│   │   └── dashboard.controller.js# Aggregation dashboards
+│   │   ├── product.controller.js
+│   │   ├── order.controller.js
+│   │   └── dashboard.controller.js
 │   ├── routes/
 │   │   ├── product.routes.js
 │   │   ├── order.routes.js
 │   │   └── dashboard.routes.js
 │   ├── middleware/
-│   │   └── queryTimer.js          # X-Query-Time header
+│   │   └── queryTimer.js
 │   ├── database/
 │   │   ├── migrations/
-│   │   │   ├── 001_schema.sql     # Tables + triggers
-│   │   │   └── 002_indexes.sql    # Intentional index design
-│   │   ├── migrate.js             # Migration runner
-│   │   └── seed.js                # 100k+ row seeder
+│   │   │   ├── 001_schema.sql
+│   │   │   └── 002_indexes.sql
+│   │   ├── migrate.js
+│   │   └── seed.js
 │   ├── benchmarks/
-│   │   └── run.js                 # EXPLAIN ANALYZE benchmark suite
+│   │   └── run.js
 │   └── utils/
-│       └── benchmark.js           # Benchmark helpers
+│       └── benchmark.js
 ├── benchmarks/
-│   └── results.json               # Generated benchmark output
+│   └── results.json
 ├── PROJECT_CONTEXT.md
 └── README.md
 ```
 
 ---
 
-## Tech Stack
+## 🛠 Tech Stack
 
-| Layer      | Technology         |
-|------------|--------------------|
-| Runtime    | Node.js            |
-| Framework  | Express            |
-| Database   | PostgreSQL         |
-| Driver     | pg (raw SQL)       |
-| ORM        | None (by design)   |
+- Node.js (Express)
+- PostgreSQL
+- Raw SQL (pg)
+- No ORM (intentional design choice)
 
 ---
 
-## Quick Start
-
-### Prerequisites
-- Node.js v16+
-- PostgreSQL 14+
-
-### Setup
-
-```bash
-# 1. Install dependencies
-npm install
-
-# 2. Configure environment
-cp .env.example .env
-# Edit .env with your PostgreSQL connection string
-
-# 3. Create database
-createdb commerce_engine
-
-# 4. Run migrations
-npm run db:migrate
-
-# 5. Seed data (100k products, 200k orders, 400k+ order items)
-npm run db:seed
-
-# 6. Start development server
-npm run dev
-```
-
----
-
-## API Reference
-
-### Health
-```
-GET /api/health
-```
-
-### Products
-```
-GET /api/products                → Keyset-paginated listing
-    ?limit=20&cursor=<id>&category=<id>&sort=price_asc|price_desc|newest
-
-GET /api/products/search         → Full-text search
-    ?q=wireless+premium&limit=20
-
-GET /api/products/:id            → Product detail
-```
-
-### Orders
-```
-POST /api/checkout               → Transactional checkout
-     Body: { "user_id": 1, "items": [{ "product_id": 1, "quantity": 2 }] }
-
-GET  /api/orders                 → Order history (keyset pagination)
-     ?user_id=1&limit=20&cursor=<id>
-```
-
-### Dashboard
-```
-GET /api/dashboard/summary              → Revenue, order count, averages
-GET /api/dashboard/top-products         → Best-selling products
-GET /api/dashboard/revenue-by-category  → Revenue per category
-GET /api/dashboard/daily-revenue        → Daily revenue (last 30 days)
-```
-
----
-
-## Dataset Scale
+## 📊 Dataset Scale
 
 | Table         | Row Count   |
 |---------------|-------------|
@@ -132,50 +92,138 @@ GET /api/dashboard/daily-revenue        → Daily revenue (last 30 days)
 
 ---
 
-## Performance Engineering
+## ⚙️ Performance Engineering
 
-### Index Design
+### Indexing Strategy
 
-| Index | Type | Target Query |
-|-------|------|--------------|
-| `idx_products_category_price` | Composite B-tree | Category filter + price sort |
-| `idx_products_created_at_id` | Composite B-tree | Keyset pagination |
-| `idx_products_search` | GIN (tsvector) | Full-text search |
-| `idx_products_active_stock` | Partial | Active & in-stock filtering |
-| `idx_orders_user_created` | Composite B-tree | User order history |
-| `idx_order_items_order_id` | B-tree | JOIN performance |
-| `idx_order_items_product_id` | B-tree | Aggregation queries |
+- Composite indexes for filtering + sorting  
+- Partial indexes for active/in-stock queries  
+- GIN index for full-text search  
+- Query-specific index alignment  
 
-### Run Benchmarks
+---
+
+### 🔍 Example Optimization
+
+#### ❌ Before (OFFSET pagination)
+
+```sql
+SELECT * FROM products
+ORDER BY created_at DESC
+LIMIT 20 OFFSET 50000;
+```
+
+- Sequential scan  
+- Increasing cost with page depth  
+- Poor scalability  
+
+---
+
+#### ✅ After (Keyset pagination)
+
+```sql
+SELECT id, name, price
+FROM products
+WHERE created_at < $cursor
+ORDER BY created_at DESC
+LIMIT 20;
+```
+
+- Index scan  
+- Constant-time performance  
+- Scalable to large datasets  
+
+---
+
+## 🧪 Benchmarking
+
+Run performance benchmarks:
 
 ```bash
 npm run benchmark
 ```
 
-Outputs EXPLAIN ANALYZE results for every key query with:
-- Execution time (ms)
-- Scan type (Index Scan vs Seq Scan)
-- Row count
+Each query is validated using:
 
-### Key Optimizations
-- **Keyset pagination** instead of OFFSET (constant-time regardless of page depth)
-- **Partial indexes** for active+in-stock products (smaller index, faster scans)
-- **GIN index** on tsvector for sub-millisecond full-text search
-- **Composite indexes** matching exact query patterns
-- **SELECT FOR UPDATE** row-level locking in checkout (no race conditions)
-- **Transaction atomicity** with explicit BEGIN/COMMIT/ROLLBACK
+- Execution time (ms)  
+- Scan type (Index vs Sequential)  
+- Row count  
 
 ---
 
-## Engineering Standards
+## 🔐 Transaction Design
 
-- ✅ No `SELECT *` — explicit column selection everywhere
-- ✅ No OFFSET pagination — keyset (cursor-based) only
-- ✅ No heavy ORM — raw SQL for full control and transparency
-- ✅ Parameterized queries — SQL injection prevention
-- ✅ EXPLAIN ANALYZE — every query is benchmarked
-- ✅ Transaction safety — checkout is atomic
-- ✅ Intentional indexes — each index has a documented purpose
+Checkout process ensures:
+
+- Atomic operations (BEGIN / COMMIT / ROLLBACK)  
+- Row-level locking (`SELECT FOR UPDATE`)  
+- No race conditions in stock updates  
+
+---
+
+## 📡 API Reference
+
+### Health
+```
+GET /api/health
+```
+
+### Products
+```
+GET /api/products
+?limit=20&cursor=<id>&category=<id>&sort=price_asc|price_desc|newest
+
+GET /api/products/search
+?q=wireless+premium&limit=20
+
+GET /api/products/:id
+```
+
+### Orders
+```
+POST /api/checkout
+Body: { "user_id": 1, "items": [{ "product_id": 1, "quantity": 2 }] }
+
+GET /api/orders
+?user_id=1&limit=20&cursor=<id>
+```
+
+### Dashboard
+```
+GET /api/dashboard/summary
+GET /api/dashboard/top-products
+GET /api/dashboard/revenue-by-category
+GET /api/dashboard/daily-revenue
+```
+
+---
+
+## 🧩 Engineering Principles
+
+- No `SELECT *` — explicit queries only  
+- No OFFSET pagination — keyset only  
+- No heavy ORM — full SQL control  
+- Parameterized queries — secure by design  
+- Query-first thinking — database is the core  
+- Every query is measurable and explainable  
+
+---
+
+## 📌 Why This Project Matters
+
+Most backend projects demonstrate CRUD operations.
+
+This project demonstrates:
+
+- How systems behave under real data scale  
+- How to design for performance from day one  
+- How to think like a backend engineer, not just a framework user  
+
+---
+
+## 👨‍💻 Author
+
+Backend Developer focused on high-performance APIs and database-driven systems.
 
 ---
 
