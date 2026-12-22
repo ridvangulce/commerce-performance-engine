@@ -1,4 +1,14 @@
 const db = require('../config/database');
+const { HttpError, parseId, parseLimit } = require('../utils/http');
+const { decodeCursor, buildPage } = require('../utils/pagination');
+
+// Every sort ends with the id in the same direction, so the row comparison in
+// the WHERE clause matches the ORDER BY and one index can serve both.
+const SORTS = {
+    newest: { column: 'p.created_at', type: 'timestamptz', direction: 'DESC', operator: '<' },
+    price_asc: { column: 'p.price', type: 'numeric', direction: 'ASC', operator: '>' },
+    price_desc: { column: 'p.price', type: 'numeric', direction: 'DESC', operator: '<' },
+};
 
 /**
  * GET /api/products
@@ -6,71 +16,50 @@ const db = require('../config/database');
  *
  * Query params:
  *   - limit    (default: 20, max: 100)
- *   - cursor   (product id for keyset pagination)
+ *   - cursor   (nextCursor from the previous page)
  *   - category (category_id to filter)
- *   - sort     (price_asc | price_desc | newest — default: newest)
+ *   - sort     (price_asc | price_desc | newest, default: newest)
  */
 async function listProducts(req, res) {
-    const limit = Math.min(parseInt(req.query.limit) || 20, 100);
-    const cursor = req.query.cursor ? parseInt(req.query.cursor) : null;
-    const categoryId = req.query.category ? parseInt(req.query.category) : null;
+    const limit = parseLimit(req.query.limit, 20, 100);
     const sort = req.query.sort || 'newest';
+    if (!Object.hasOwn(SORTS, sort)) {
+        throw new HttpError(400, `"sort" must be one of: ${Object.keys(SORTS).join(', ')}.`);
+    }
+    const { column, type, direction, operator } = SORTS[sort];
+    const cursor = decodeCursor(req.query.cursor, sort);
 
     const conditions = ['p.is_active = TRUE', 'p.stock > 0'];
     const params = [];
-    let paramIdx = 1;
 
-    // Category filter
-    if (categoryId) {
-        conditions.push(`p.category_id = $${paramIdx++}`);
-        params.push(categoryId);
+    if (req.query.category !== undefined) {
+        params.push(parseId(req.query.category, 'category'));
+        conditions.push(`p.category_id = $${params.length}`);
     }
 
-    // Keyset cursor
     if (cursor) {
-        conditions.push(`p.id < $${paramIdx++}`);
-        params.push(cursor);
+        params.push(cursor.value, cursor.id);
+        conditions.push(`(${column}, p.id) ${operator} ($${params.length - 1}::${type}, $${params.length}::int)`);
     }
 
-    // Sort clause
-    let orderBy;
-    switch (sort) {
-        case 'price_asc':
-            orderBy = 'p.price ASC, p.id DESC';
-            break;
-        case 'price_desc':
-            orderBy = 'p.price DESC, p.id DESC';
-            break;
-        default:
-            orderBy = 'p.id DESC';
-    }
+    params.push(limit + 1);
 
-    params.push(limit);
-
+    // The cursor value is read as text because a JS Date would drop the microseconds.
     const sql = `
     SELECT p.id, p.name, p.slug, p.price, p.stock, p.category_id,
-           c.name AS category_name, p.created_at
+           c.name AS category_name, p.created_at, ${column}::text AS cursor_value
     FROM products p
     JOIN categories c ON c.id = p.category_id
     WHERE ${conditions.join(' AND ')}
-    ORDER BY ${orderBy}
-    LIMIT $${paramIdx}
+    ORDER BY ${column} ${direction}, p.id ${direction}
+    LIMIT $${params.length}
   `;
 
     const result = await db.query(sql, params);
     req._queryTimes.push(result.durationMs);
 
-    const nextCursor = result.rows.length === limit
-        ? result.rows[result.rows.length - 1].id
-        : null;
-
     res.json({
-        data: result.rows,
-        pagination: {
-            limit,
-            nextCursor,
-            hasMore: result.rows.length === limit,
-        },
+        ...buildPage(result.rows, limit, sort),
         meta: { queryTimeMs: result.durationMs },
     });
 }
@@ -85,11 +74,11 @@ async function listProducts(req, res) {
  */
 async function searchProducts(req, res) {
     const q = req.query.q;
-    if (!q || q.trim().length === 0) {
+    if (typeof q !== 'string' || q.trim().length === 0) {
         return res.status(400).json({ error: 'Query parameter "q" is required.' });
     }
 
-    const limit = Math.min(parseInt(req.query.limit) || 20, 100);
+    const limit = parseLimit(req.query.limit, 20, 100);
 
     const sql = `
     SELECT p.id, p.name, p.slug, p.price, p.stock,
@@ -121,7 +110,7 @@ async function searchProducts(req, res) {
  * Single product detail.
  */
 async function getProduct(req, res) {
-    const { id } = req.params;
+    const id = parseId(req.params.id, 'id');
 
     const sql = `
     SELECT p.id, p.name, p.slug, p.description, p.price, p.stock,

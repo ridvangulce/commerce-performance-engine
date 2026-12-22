@@ -1,9 +1,25 @@
 const db = require('../config/database');
+const { HttpError, isId, parseId, parseLimit } = require('../utils/http');
+const { decodeCursor, buildPage } = require('../utils/pagination');
+
+/**
+ * Validate the request items and add up the quantities of repeated products.
+ */
+function mergeItems(items) {
+    const quantities = new Map();
+    for (const item of items) {
+        if (!isId(item?.product_id) || !isId(item?.quantity)) {
+            throw new HttpError(400, 'Each item needs a positive integer product_id and quantity.');
+        }
+        quantities.set(item.product_id, (quantities.get(item.product_id) || 0) + item.quantity);
+    }
+    return [...quantities].map(([product_id, quantity]) => ({ product_id, quantity }));
+}
 
 /**
  * POST /api/checkout
  * Transactional checkout flow:
- *   BEGIN → validate stock → insert order → insert items → update stock → COMMIT
+ *   BEGIN, lock products, validate stock, insert order and items, update stock, COMMIT.
  *   Rolls back on any failure (insufficient stock, DB error).
  *
  * Body:
@@ -12,11 +28,10 @@ const db = require('../config/database');
 async function checkout(req, res) {
     const { user_id, items } = req.body;
 
-    if (!user_id || !items || !Array.isArray(items) || items.length === 0) {
-        return res.status(400).json({
-            error: 'Request body must include user_id and a non-empty items array.',
-        });
+    if (!isId(user_id) || !Array.isArray(items) || items.length === 0) {
+        throw new HttpError(400, 'Request body must include user_id and a non-empty items array.');
     }
+    const orderItems = mergeItems(items);
 
     const client = await db.getClient();
     const startTime = process.hrtime.bigint();
@@ -24,62 +39,60 @@ async function checkout(req, res) {
     try {
         await client.query('BEGIN');
 
-        // 1. Lock and validate stock for all products (SELECT ... FOR UPDATE)
-        const productIds = items.map(i => i.product_id);
-        const lockSQL = `
-      SELECT id, name, price, stock
-      FROM products
-      WHERE id = ANY($1)
-      FOR UPDATE
-    `;
-        const { rows: products } = await client.query(lockSQL, [productIds]);
-
-        const productMap = new Map(products.map(p => [p.id, p]));
-        let totalAmount = 0;
-
-        for (const item of items) {
-            const product = productMap.get(item.product_id);
-            if (!product) {
-                await client.query('ROLLBACK');
-                return res.status(400).json({
-                    error: `Product ${item.product_id} not found.`,
-                });
-            }
-            if (product.stock < item.quantity) {
-                await client.query('ROLLBACK');
-                return res.status(409).json({
-                    error: `Insufficient stock for "${product.name}". Available: ${product.stock}, requested: ${item.quantity}.`,
-                });
-            }
-            totalAmount += parseFloat(product.price) * item.quantity;
+        const { rowCount: userExists } = await client.query('SELECT 1 FROM users WHERE id = $1', [user_id]);
+        if (!userExists) {
+            throw new HttpError(400, `User ${user_id} not found.`);
         }
 
-        // 2. Insert order
-        const orderSQL = `
+        // 1. Lock the products. The fixed order keeps two checkouts that share
+        //    products from deadlocking.
+        const productIds = orderItems.map(i => i.product_id);
+        const { rows: products } = await client.query(`
+      SELECT id, name, price, stock
+      FROM products
+      WHERE id = ANY($1::int[])
+      ORDER BY id
+      FOR UPDATE
+    `, [productIds]);
+
+        // 2. Validate stock and add up the total in cents
+        const productMap = new Map(products.map(p => [p.id, p]));
+        let totalCents = 0;
+
+        for (const item of orderItems) {
+            const product = productMap.get(item.product_id);
+            if (!product) {
+                throw new HttpError(400, `Product ${item.product_id} not found.`);
+            }
+            if (product.stock < item.quantity) {
+                throw new HttpError(409, `Insufficient stock for "${product.name}". Available: ${product.stock}, requested: ${item.quantity}.`);
+            }
+            totalCents += Math.round(Number(product.price) * 100) * item.quantity;
+        }
+        const totalAmount = (totalCents / 100).toFixed(2);
+
+        // 3. Insert order
+        const { rows: [order] } = await client.query(`
       INSERT INTO orders (user_id, status, total_amount)
       VALUES ($1, 'completed', $2)
       RETURNING id, created_at
-    `;
-        const { rows: [order] } = await client.query(orderSQL, [user_id, totalAmount.toFixed(2)]);
+    `, [user_id, totalAmount]);
 
-        // 3. Insert order items
-        const itemValues = items.map(item => {
-            const product = productMap.get(item.product_id);
-            return `(${order.id}, ${item.product_id}, ${item.quantity}, ${product.price})`;
-        }).join(', ');
+        // 4. Insert order items and update stock
+        const quantities = orderItems.map(i => i.quantity);
+        const prices = orderItems.map(i => productMap.get(i.product_id).price);
 
         await client.query(`
       INSERT INTO order_items (order_id, product_id, quantity, unit_price)
-      VALUES ${itemValues}
-    `);
+      SELECT $1, * FROM unnest($2::int[], $3::int[], $4::numeric[])
+    `, [order.id, productIds, quantities, prices]);
 
-        // 4. Update stock
-        for (const item of items) {
-            await client.query(
-                'UPDATE products SET stock = stock - $1 WHERE id = $2',
-                [item.quantity, item.product_id]
-            );
-        }
+        await client.query(`
+      UPDATE products p
+      SET stock = p.stock - i.quantity
+      FROM unnest($1::int[], $2::int[]) AS i(product_id, quantity)
+      WHERE p.id = i.product_id
+    `, [productIds, quantities]);
 
         await client.query('COMMIT');
 
@@ -91,15 +104,16 @@ async function checkout(req, res) {
             data: {
                 order_id: order.id,
                 user_id,
-                total_amount: totalAmount.toFixed(2),
-                items_count: items.length,
+                total_amount: totalAmount,
+                items_count: orderItems.length,
                 created_at: order.created_at,
             },
             meta: { transactionTimeMs: Math.round(durationMs * 100) / 100 },
         });
 
     } catch (err) {
-        await client.query('ROLLBACK');
+        // Keep the original error even if the connection is already gone.
+        await client.query('ROLLBACK').catch(() => {});
         throw err;
     } finally {
         client.release();
@@ -113,51 +127,41 @@ async function checkout(req, res) {
  * Query params:
  *   - user_id (required)
  *   - limit   (default: 20, max: 100)
- *   - cursor  (order id for keyset pagination)
+ *   - cursor  (nextCursor from the previous page)
  */
 async function listOrders(req, res) {
-    const userId = parseInt(req.query.user_id);
-    if (!userId) {
-        return res.status(400).json({ error: 'Query parameter "user_id" is required.' });
+    if (req.query.user_id === undefined) {
+        throw new HttpError(400, 'Query parameter "user_id" is required.');
     }
-
-    const limit = Math.min(parseInt(req.query.limit) || 20, 100);
-    const cursor = req.query.cursor ? parseInt(req.query.cursor) : null;
+    const userId = parseId(req.query.user_id, 'user_id');
+    const limit = parseLimit(req.query.limit, 20, 100);
+    const cursor = decodeCursor(req.query.cursor, 'orders');
 
     const conditions = ['o.user_id = $1'];
     const params = [userId];
-    let paramIdx = 2;
 
     if (cursor) {
-        conditions.push(`o.id < $${paramIdx++}`);
-        params.push(cursor);
+        params.push(cursor.value, cursor.id);
+        conditions.push('(o.created_at, o.id) < ($2::timestamptz, $3::int)');
     }
 
-    params.push(limit);
+    params.push(limit + 1);
 
     const sql = `
     SELECT o.id, o.status, o.total_amount, o.created_at,
-           (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
+           (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
+           o.created_at::text AS cursor_value
     FROM orders o
     WHERE ${conditions.join(' AND ')}
-    ORDER BY o.id DESC
-    LIMIT $${paramIdx}
+    ORDER BY o.created_at DESC, o.id DESC
+    LIMIT $${params.length}
   `;
 
     const result = await db.query(sql, params);
     req._queryTimes.push(result.durationMs);
 
-    const nextCursor = result.rows.length === limit
-        ? result.rows[result.rows.length - 1].id
-        : null;
-
     res.json({
-        data: result.rows,
-        pagination: {
-            limit,
-            nextCursor,
-            hasMore: result.rows.length === limit,
-        },
+        ...buildPage(result.rows, limit, 'orders'),
         meta: { queryTimeMs: result.durationMs },
     });
 }

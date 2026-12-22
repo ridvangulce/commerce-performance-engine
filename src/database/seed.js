@@ -1,6 +1,6 @@
 /**
  * Seed script — inserts realistic data at scale.
- * 20 categories, 100k products, 1k users, 200k orders, ~400k order items.
+ * 20 categories, 100k products, 1k users, 200k orders, ~500k order items.
  */
 require('dotenv').config();
 const { pool } = require('../config/database');
@@ -141,12 +141,12 @@ async function seed() {
             orderRows, 2000
         );
 
-        // ── 5. Order Items (~400,000) ────────────────────────
-        console.log('[SEED] Generating ~400,000 order items...');
+        // ── 5. Order Items (~500,000) ────────────────────────
+        console.log('[SEED] Generating ~500,000 order items...');
         const orderItemRows = [];
 
         for (let orderId = 1; orderId <= 200000; orderId++) {
-            const itemCount = randomInt(1, 4); // 1-4 items per order → avg ~2.5 → ~400k total
+            const itemCount = randomInt(1, 4); // 1-4 items per order → avg ~2.5 → ~500k total
             for (let j = 0; j < itemCount; j++) {
                 const productId = randomInt(1, 100000);
                 const quantity = randomInt(1, 5);

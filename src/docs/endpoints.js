@@ -36,7 +36,7 @@
  *       **Why keyset?** Unlike OFFSET pagination which slows down linearly with page depth,
  *       keyset pagination maintains constant performance regardless of how deep you paginate.
  *
- *       **Index used:** `idx_products_created_at_id` (Composite B-tree) or `idx_products_active_stock` (Partial).
+ *       **Index used:** `idx_products_created_at_id` for newest, `idx_products_listing_price` or `idx_products_listing_category_price` for price sorts.
  *     parameters:
  *       - in: query
  *         name: limit
@@ -48,8 +48,8 @@
  *       - in: query
  *         name: cursor
  *         schema:
- *           type: integer
- *         description: Product ID to start from (for pagination). Use `nextCursor` from previous response.
+ *           type: string
+ *         description: `nextCursor` from the previous response. Only valid for the same `sort`.
  *       - in: query
  *         name: category
  *         schema:
@@ -96,7 +96,7 @@
  *                   created_at: "2025-06-15T10:30:00.000Z"
  *               pagination:
  *                 limit: 20
- *                 nextCursor: 99978
+ *                 nextCursor: "WyJuZXdlc3QiLCIyMDI1LTA2LTE1IDEwOjMwOjAwKzAwIiw5OTk3OF0"
  *                 hasMore: true
  *               meta:
  *                 queryTimeMs: 3.45
@@ -120,8 +120,8 @@
  *         required: true
  *         schema:
  *           type: string
- *         description: Search query (e.g., "wireless premium")
- *         example: wireless premium
+ *         description: Search query (e.g., "wireless mouse")
+ *         example: wireless mouse
  *       - in: query
  *         name: limit
  *         schema:
@@ -242,7 +242,7 @@
  *                       type: number
  *                       example: 12.45
  *       400:
- *         description: Invalid request body or product not found
+ *         description: Invalid request body, or user or product not found
  *         content:
  *           application/json:
  *             schema:
@@ -284,8 +284,8 @@
  *       - in: query
  *         name: cursor
  *         schema:
- *           type: integer
- *         description: Order ID cursor for pagination
+ *           type: string
+ *         description: `nextCursor` from the previous response
  *     responses:
  *       200:
  *         description: Paginated order list
@@ -342,7 +342,7 @@
  *     summary: Top-selling products
  *     description: |
  *       Returns the best-selling products by total quantity sold.
- *       Aggregates across **400k+ order_items** with a JOIN to products.
+ *       Aggregates across **500k order_items** with a JOIN to products.
  *     parameters:
  *       - in: query
  *         name: limit

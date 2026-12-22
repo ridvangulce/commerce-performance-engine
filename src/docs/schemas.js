@@ -201,10 +201,10 @@
  *           type: integer
  *           example: 20
  *         nextCursor:
- *           type: integer
+ *           type: string
  *           nullable: true
  *           description: "Pass this as `cursor` param for the next page. Null if no more results."
- *           example: 99978
+ *           example: "WyJwcmljZV9hc2MiLCIxOS45OSIsMTIzXQ"
  *         hasMore:
  *           type: boolean
  *           example: true

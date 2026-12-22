@@ -19,7 +19,7 @@ const PORT = process.env.PORT || 3000;
 app.use(helmet());
 app.use(cors());
 app.use(compression());
-app.use(morgan('dev'));
+if (process.env.NODE_ENV !== 'test') app.use(morgan('dev'));
 app.use(express.json());
 app.use(queryTimer);
 
@@ -55,6 +55,12 @@ app.use((req, res) => {
 
 // ── Error Handler ────────────────────────────────────────
 app.use((err, req, res, _next) => {
+    // PostgreSQL class 22 errors mean the client sent a value it cannot parse.
+    const status = err.status || (/^22/.test(err.code) ? 400 : 500);
+    if (status < 500) {
+        return res.status(status).json({ error: err.status ? err.message : 'Invalid input.' });
+    }
+
     console.error('[ERROR]', err.stack || err.message);
     res.status(500).json({
         error: process.env.NODE_ENV === 'production'
@@ -64,12 +70,15 @@ app.use((err, req, res, _next) => {
 });
 
 // ── Start ────────────────────────────────────────────────
-app.listen(PORT, () => {
-    console.log(`\n🚀 Commerce Performance Engine`);
-    console.log(`   Environment: ${process.env.NODE_ENV || 'development'}`);
-    console.log(`   Port:        ${PORT}`);
-    console.log(`   Health:      http://localhost:${PORT}/api/health`);
-    console.log(`   API Docs:    http://localhost:${PORT}/api-docs\n`);
-});
+// Only listen when run directly, so the tests can load the app on their own port.
+if (require.main === module) {
+    app.listen(PORT, () => {
+        console.log(`\n🚀 Commerce Performance Engine`);
+        console.log(`   Environment: ${process.env.NODE_ENV || 'development'}`);
+        console.log(`   Port:        ${PORT}`);
+        console.log(`   Health:      http://localhost:${PORT}/api/health`);
+        console.log(`   API Docs:    http://localhost:${PORT}/api-docs\n`);
+    });
+}
 
 module.exports = app;

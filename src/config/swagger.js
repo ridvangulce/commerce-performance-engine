@@ -16,7 +16,7 @@ This API demonstrates production-grade backend engineering with a focus on **que
 - **Keyset (Cursor-Based) Pagination** — Constant-time pagination regardless of page depth
 - **Full-Text Search** — GIN-indexed tsvector search with relevance ranking
 - **Transactional Checkout** — Atomic checkout with \`SELECT FOR UPDATE\` row-level locking
-- **Aggregation Dashboards** — Optimized queries over 400k+ rows
+- **Aggregation Dashboards** — Optimized queries over 500k rows
 - **Intentional Index Design** — Composite, partial, and GIN indexes
 
 ### Dataset Scale
@@ -25,7 +25,7 @@ This API demonstrates production-grade backend engineering with a focus on **que
 |-------|------|
 | Products | 100,000 |
 | Orders | 200,000 |
-| Order Items | ~400,000 |
+| Order Items | ~500,000 |
 
 ### Performance
 
@@ -53,7 +53,7 @@ Every response includes an \`X-Query-Time\` header showing actual database execu
             },
             {
                 name: 'Dashboard',
-                description: 'Aggregation analytics over 400k+ rows',
+                description: 'Aggregation analytics over 500k rows',
             },
             {
                 name: 'Health',

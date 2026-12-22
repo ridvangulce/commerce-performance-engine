@@ -1,4 +1,5 @@
 const db = require('../config/database');
+const { parseId, parseLimit } = require('../utils/http');
 
 /**
  * GET /api/dashboard/summary
@@ -38,7 +39,7 @@ async function getSummary(req, res) {
  * Top 10 best-selling products by quantity.
  */
 async function getTopProducts(req, res) {
-    const limit = Math.min(parseInt(req.query.limit) || 10, 50);
+    const limit = parseLimit(req.query.limit, 10, 50);
 
     const sql = `
     SELECT
@@ -102,7 +103,7 @@ async function getRevenueByCategory(req, res) {
  * Daily revenue over the last 30 days.
  */
 async function getDailyRevenue(req, res) {
-    const days = Math.min(parseInt(req.query.days) || 30, 365);
+    const days = req.query.days === undefined ? 30 : Math.min(parseId(req.query.days, 'days'), 365);
 
     const sql = `
     SELECT
