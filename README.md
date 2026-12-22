@@ -1,232 +1,98 @@
 # Commerce Performance Engine
 
-> A high-performance backend case study demonstrating real-world database optimization, scalable API design, and production-grade query engineering using PostgreSQL and Node.js.
+An e-commerce backend in Node.js and PostgreSQL, written in raw SQL without an ORM. I built it to work on indexing, keyset pagination, full-text search and safe checkout with a realistic amount of data: 100,000 products, 200,000 orders and about 500,000 order items.
 
----
+## Getting started
 
-## 🚀 Overview
-
-This project simulates a production-scale e-commerce backend system designed to handle **100K+ products and 200K+ orders** with a strong focus on **database performance, query efficiency, and scalability**.
-
-Instead of relying on ORMs, this system uses **raw SQL and intentional index design** to achieve predictable and optimized performance under load.
-
----
-
-## ⚡ Key Highlights
-
-- Handles **100,000+ products** with efficient filtering and sorting  
-- Processes **200,000+ orders** with transactional integrity  
-- Implements **keyset pagination (O(1))** instead of OFFSET  
-- Achieves **sub-millisecond full-text search** with GIN indexing  
-- Uses **EXPLAIN ANALYZE** to validate every critical query  
-- Designed with **production-level constraints in mind**
-
----
-
-## 🧠 What This Project Demonstrates
-
-- Advanced SQL query optimization  
-- Real-world index design strategies  
-- Scalable API patterns for large datasets  
-- Transaction-safe checkout systems  
-- Performance-first backend architecture  
-
-This is not a CRUD demo — it is a **performance engineering case study**.
-
----
-
-## 🏗 Architecture
-
-```
-commerce-performance-engine/
-├── src/
-│   ├── server.js
-│   ├── config/
-│   │   └── database.js
-│   ├── controllers/
-│   │   ├── product.controller.js
-│   │   ├── order.controller.js
-│   │   └── dashboard.controller.js
-│   ├── routes/
-│   │   ├── product.routes.js
-│   │   ├── order.routes.js
-│   │   └── dashboard.routes.js
-│   ├── middleware/
-│   │   └── queryTimer.js
-│   ├── database/
-│   │   ├── migrations/
-│   │   │   ├── 001_schema.sql
-│   │   │   └── 002_indexes.sql
-│   │   ├── migrate.js
-│   │   └── seed.js
-│   ├── benchmarks/
-│   │   └── run.js
-│   └── utils/
-│       └── benchmark.js
-├── benchmarks/
-│   └── results.json
-├── PROJECT_CONTEXT.md
-└── README.md
-```
-
----
-
-## 🛠 Tech Stack
-
-- Node.js (Express)
-- PostgreSQL
-- Raw SQL (pg)
-- No ORM (intentional design choice)
-
----
-
-## 📊 Dataset Scale
-
-| Table         | Row Count   |
-|---------------|-------------|
-| categories    | 20          |
-| products      | 100,000     |
-| users         | 1,000       |
-| orders        | 200,000     |
-| order_items   | ~400,000    |
-
----
-
-## ⚙️ Performance Engineering
-
-### Indexing Strategy
-
-- Composite indexes for filtering + sorting  
-- Partial indexes for active/in-stock queries  
-- GIN index for full-text search  
-- Query-specific index alignment  
-
----
-
-### 🔍 Example Optimization
-
-#### ❌ Before (OFFSET pagination)
-
-```sql
-SELECT * FROM products
-ORDER BY created_at DESC
-LIMIT 20 OFFSET 50000;
-```
-
-- Sequential scan  
-- Increasing cost with page depth  
-- Poor scalability  
-
----
-
-#### ✅ After (Keyset pagination)
-
-```sql
-SELECT id, name, price
-FROM products
-WHERE created_at < $cursor
-ORDER BY created_at DESC
-LIMIT 20;
-```
-
-- Index scan  
-- Constant-time performance  
-- Scalable to large datasets  
-
----
-
-## 🧪 Benchmarking
-
-Run performance benchmarks:
+You need Node.js 18+ and PostgreSQL. If you don't have PostgreSQL running, Docker works:
 
 ```bash
-npm run benchmark
+docker run -d --name commerce-pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=commerce_engine postgres:17
 ```
 
-Each query is validated using:
-
-- Execution time (ms)  
-- Scan type (Index vs Sequential)  
-- Row count  
-
----
-
-## 🔐 Transaction Design
-
-Checkout process ensures:
-
-- Atomic operations (BEGIN / COMMIT / ROLLBACK)  
-- Row-level locking (`SELECT FOR UPDATE`)  
-- No race conditions in stock updates  
-
----
-
-## 📡 API Reference
-
-### Health
-```
-GET /api/health
+```bash
+git clone https://github.com/ridvangulce/commerce-performance-engine.git
+cd commerce-performance-engine
+npm install
+cp .env.example .env
+npm run db:migrate
+npm run db:seed
+npm run dev
 ```
 
-### Products
+Seeding takes about 20 seconds. The API runs on `http://localhost:3000`, with Swagger docs at `/api-docs`.
+
+## Benchmarks
+
+Reading 20 products from the same page, 50,000 products deep:
+
+| Sort | `OFFSET` | Keyset |
+|---|---|---|
+| Newest | 26.4 ms | 0.02 ms |
+| Price | 24.4 ms | 0.03 ms |
+
+Other queries:
+
+| Query | Time |
+|---|---|
+| Category sorted by price, first page | 0.02 ms |
+| Search with 165 matches ("wireless mouse") | 0.3 ms |
+| Search with 4,897 matches ("premium") | 2.8 ms |
+| Order history of a user | 0.04 ms |
+| Daily revenue, last 30 days | 1.6 ms |
+| Order summary | 12.4 ms |
+| Revenue by category | 91 ms |
+| Top 10 products | 301 ms |
+
+These are execution times from `EXPLAIN ANALYZE`, so network and Node.js time are not included. Each one is the median of 5 runs with a warm cache, on PostgreSQL 17.9 in Docker on an Apple M2. The seed data is random, so your numbers will differ a little.
+
+The last three aggregate whole tables on every request. A summary table or materialized view would be the next step there.
+
+Run them yourself with `npm run benchmark`.
+
+## How it works
+
+**Pagination.** Lists are sorted by a value plus the id, for example `(price, id)`, and the next page starts after the last row of the previous one:
+
+```sql
+WHERE (p.price, p.id) > ($1, $2)
+ORDER BY p.price ASC, p.id ASC
+LIMIT 20
 ```
-GET /api/products
-?limit=20&cursor=<id>&category=<id>&sort=price_asc|price_desc|newest
 
-GET /api/products/search
-?q=wireless+premium&limit=20
+The id keeps products with the same price in a fixed order, so none are skipped or repeated. `OFFSET` has to read and throw away every earlier row, while this goes straight to the right place in the index.
 
-GET /api/products/:id
+**Indexes.** Listings use partial indexes that only contain active products in stock. Search uses a GIN index on a `tsvector` column that a trigger keeps up to date.
+
+**Checkout.** Everything runs in one transaction. The products are locked with `SELECT ... FOR UPDATE` in id order, so concurrent checkouts can't oversell and don't deadlock when they share products.
+
+## API
+
+| Endpoint | Parameters |
+|---|---|
+| `GET /api/products` | `limit`, `cursor`, `category`, `sort` (`newest`, `price_asc`, `price_desc`) |
+| `GET /api/products/search` | `q`, `limit` |
+| `GET /api/products/:id` | |
+| `POST /api/checkout` | `{ "user_id": 1, "items": [{ "product_id": 1, "quantity": 2 }] }` |
+| `GET /api/orders` | `user_id`, `limit`, `cursor` |
+| `GET /api/dashboard/summary` | |
+| `GET /api/dashboard/top-products` | `limit` |
+| `GET /api/dashboard/revenue-by-category` | |
+| `GET /api/dashboard/daily-revenue` | `days` |
+| `GET /api/health` | |
+
+For the next page, send `nextCursor` from the response as `cursor`, with the same `sort`.
+
+There is no authentication. This project is about the database side, so `user_id` is taken from the request as is.
+
+## Tests
+
+```bash
+npm test
 ```
 
-### Orders
-```
-POST /api/checkout
-Body: { "user_id": 1, "items": [{ "product_id": 1, "quantity": 2 }] }
-
-GET /api/orders
-?user_id=1&limit=20&cursor=<id>
-```
-
-### Dashboard
-```
-GET /api/dashboard/summary
-GET /api/dashboard/top-products
-GET /api/dashboard/revenue-by-category
-GET /api/dashboard/daily-revenue
-```
-
----
-
-## 🧩 Engineering Principles
-
-- No `SELECT *` — explicit queries only  
-- No OFFSET pagination — keyset only  
-- No heavy ORM — full SQL control  
-- Parameterized queries — secure by design  
-- Query-first thinking — database is the core  
-- Every query is measurable and explainable  
-
----
-
-## 📌 Why This Project Matters
-
-Most backend projects demonstrate CRUD operations.
-
-This project demonstrates:
-
-- How systems behave under real data scale  
-- How to design for performance from day one  
-- How to think like a backend engineer, not just a framework user  
-
----
-
-## 👨‍💻 Author
-
-Backend Developer focused on high-performance APIs and database-driven systems.
-
----
+The tests use the database in `DATABASE_URL`, but create their own temporary schema and remove it at the end.
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -1,6 +1,7 @@
 /**
  * Benchmark Runner
  * Runs EXPLAIN ANALYZE on all key queries and outputs a comparison table.
+ * Each query runs once to warm the cache, then the median of 5 runs is reported.
  *
  * Usage: npm run benchmark
  */
@@ -10,34 +11,68 @@ const { runBenchmark, printResults } = require('../utils/benchmark');
 const fs = require('fs');
 const path = require('path');
 
-const QUERIES = [
-    {
-        name: 'Products: Keyset Pagination',
-        sql: `
+// Depth of the "deep page" queries: how many products come before the page.
+const DEPTH = 50000;
+
+const LISTING = `
       SELECT p.id, p.name, p.slug, p.price, p.stock, p.category_id,
              c.name AS category_name, p.created_at
       FROM products p
       JOIN categories c ON c.id = p.category_id
-      WHERE p.is_active = TRUE AND p.stock > 0
-      ORDER BY p.id DESC
-      LIMIT 20
-    `,
+      WHERE p.is_active = TRUE AND p.stock > 0`;
+
+// The same page, read with OFFSET and with a cursor. The cursor is the row just before it.
+const deepPageQueries = (cursor) => [
+    {
+        name: `Newest: OFFSET ${DEPTH}`,
+        sql: `${LISTING} ORDER BY p.created_at DESC, p.id DESC LIMIT 20 OFFSET ${DEPTH}`,
         params: [],
     },
     {
-        name: 'Products: Category + Price Filter',
-        sql: `
-      SELECT p.id, p.name, p.price, p.stock
-      FROM products p
-      WHERE p.is_active = TRUE AND p.stock > 0
-        AND p.category_id = $1
-      ORDER BY p.price ASC
-      LIMIT 20
-    `,
+        name: 'Newest: keyset, same page',
+        sql: `${LISTING} AND (p.created_at, p.id) < ($1::timestamptz, $2::int)
+              ORDER BY p.created_at DESC, p.id DESC LIMIT 20`,
+        params: [cursor.newest.value, cursor.newest.id],
+    },
+    {
+        name: `Price: OFFSET ${DEPTH}`,
+        sql: `${LISTING} ORDER BY p.price ASC, p.id ASC LIMIT 20 OFFSET ${DEPTH}`,
+        params: [],
+    },
+    {
+        name: 'Price: keyset, same page',
+        sql: `${LISTING} AND (p.price, p.id) > ($1::numeric, $2::int)
+              ORDER BY p.price ASC, p.id ASC LIMIT 20`,
+        params: [cursor.price.value, cursor.price.id],
+    },
+];
+
+async function findCursors() {
+    const rowBefore = async (column, direction) => {
+        const { rows } = await pool.query(`
+          SELECT ${column}::text AS value, id FROM products
+          WHERE is_active = TRUE AND stock > 0
+          ORDER BY ${column} ${direction}, id ${direction}
+          LIMIT 1 OFFSET ${DEPTH - 1}`);
+        if (!rows[0]) throw new Error('Not enough products. Run npm run db:seed first.');
+        return rows[0];
+    };
+    return { newest: await rowBefore('created_at', 'DESC'), price: await rowBefore('price', 'ASC') };
+}
+
+const QUERIES = [
+    {
+        name: 'Products: First Page',
+        sql: `${LISTING} ORDER BY p.created_at DESC, p.id DESC LIMIT 20`,
+        params: [],
+    },
+    {
+        name: 'Products: Category by Price',
+        sql: `${LISTING} AND p.category_id = $1 ORDER BY p.price ASC, p.id ASC LIMIT 20`,
         params: [5],
     },
     {
-        name: 'Products: Full-Text Search',
+        name: 'Search: narrow (wireless mouse)',
         sql: `
       SELECT p.id, p.name, p.price,
              ts_rank(p.search_vector, plainto_tsquery('english', $1)) AS relevance
@@ -47,7 +82,20 @@ const QUERIES = [
       ORDER BY relevance DESC, p.id DESC
       LIMIT 20
     `,
-        params: ['wireless premium'],
+        params: ['wireless mouse'],
+    },
+    {
+        name: 'Search: broad (premium)',
+        sql: `
+      SELECT p.id, p.name, p.price,
+             ts_rank(p.search_vector, plainto_tsquery('english', $1)) AS relevance
+      FROM products p
+      WHERE p.search_vector @@ plainto_tsquery('english', $1)
+        AND p.is_active = TRUE
+      ORDER BY relevance DESC, p.id DESC
+      LIMIT 20
+    `,
+        params: ['premium'],
     },
     {
         name: 'Product: Single by ID',
@@ -67,7 +115,7 @@ const QUERIES = [
              (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
       FROM orders o
       WHERE o.user_id = $1
-      ORDER BY o.id DESC
+      ORDER BY o.created_at DESC, o.id DESC
       LIMIT 20
     `,
         params: [42],
@@ -128,11 +176,15 @@ const QUERIES = [
 
 async function run() {
     console.log('\n🔍 Running benchmarks on Commerce Performance Engine...');
-    console.log(`   Database: ${process.env.DATABASE_URL}\n`);
+    console.log();
 
     const results = [];
 
-    for (const q of QUERIES) {
+    // Refresh statistics so the plans do not depend on when autovacuum last ran.
+    await pool.query('VACUUM ANALYZE');
+    const queries = [...deepPageQueries(await findCursors()), ...QUERIES];
+
+    for (const q of queries) {
         try {
             const result = await runBenchmark(q.name, q.sql, q.params);
             results.push(result);

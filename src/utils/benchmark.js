@@ -10,8 +10,13 @@ const db = require('../config/database');
  */
 async function runBenchmark(name, sql, params = []) {
     const explainSQL = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`;
-    const result = await db.pool.query(explainSQL, params);
-    const plan = result.rows[0]['QUERY PLAN'][0];
+    const plans = [];
+    for (let i = 0; i < 6; i++) {
+        const result = await db.pool.query(explainSQL, params);
+        plans.push(result.rows[0]['QUERY PLAN'][0]);
+    }
+    // Skip the first (cold) run and take the median of the other five.
+    const plan = plans.slice(1).sort((x, y) => x['Execution Time'] - y['Execution Time'])[2];
 
     const rootPlan = plan['Plan'];
     const scanType = extractScanType(rootPlan);
